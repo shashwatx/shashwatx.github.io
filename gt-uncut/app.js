@@ -1,0 +1,1188 @@
+const API_BASE = 'https://morpheus.gametheory.in/api';
+const PREFERRED_CLUSTER_NAME = 'Kaggadasapura';
+const PREFERRED_FACILITY_NAME = 'Game Theory Double Road Indiranagar';
+const AUTH_STORAGE_KEY = 'gametheory.dashboard.auth.v1';
+const DEVICE_ID_STORAGE_KEY = 'gametheory.dashboard.deviceId.v1';
+const RATINGS_STORAGE_KEY = 'gametheory.dashboard.ratings.v1';
+const HISTORY_STREAK_STORAGE_KEY = 'gametheory.dashboard.historyStreaks.v1';
+const HISTORY_DAYS = 5;
+const HISTORY_CACHE_VERSION = 1;
+
+const state = {
+  auth: loadJson(AUTH_STORAGE_KEY) || null,
+  deviceId: getOrCreateDeviceId(),
+  ratings: loadJson(RATINGS_STORAGE_KEY) || {},
+  games: [],
+  dateRange: [],
+  historyRange: [],
+  historyStreaks: {},
+  clusterName: '',
+  facilityName: PREFERRED_FACILITY_NAME,
+  allInsights: null,
+  filters: { date: 'all', sport: 'all', skill: 'all', query: '' },
+  pendingPhone: '',
+  failures: 0,
+};
+
+const authOverlay = document.getElementById('authOverlay');
+const authStepPhone = document.getElementById('authStepPhone');
+const authStepOtp = document.getElementById('authStepOtp');
+const phoneForm = document.getElementById('phoneForm');
+const otpForm = document.getElementById('otpForm');
+const phoneInput = document.getElementById('phoneInput');
+const otpInput = document.getElementById('otpInput');
+const phoneError = document.getElementById('phoneError');
+const otpError = document.getElementById('otpError');
+const sendOtpBtn = document.getElementById('sendOtpBtn');
+const verifyOtpBtn = document.getElementById('verifyOtpBtn');
+const changePhoneBtn = document.getElementById('changePhoneBtn');
+const otpSubtitle = document.getElementById('otpSubtitle');
+const dashboardView = document.getElementById('dashboardView');
+const loadingView = document.getElementById('loadingView');
+const loadingText = document.getElementById('loadingText');
+const dashboardContent = document.getElementById('dashboardContent');
+const logoutBtn = document.getElementById('logoutBtn');
+const navbarUser = document.getElementById('navbarUser');
+const modalRoot = document.getElementById('modalRoot');
+const toastRoot = document.getElementById('toastRoot');
+
+function loadJson(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readCachedHistoryStreaks(rangeKey) {
+  const cache = loadJson(HISTORY_STREAK_STORAGE_KEY);
+  if (!cache || cache.version !== HISTORY_CACHE_VERSION || !cache.ranges || typeof cache.ranges !== 'object') {
+    return null;
+  }
+  const entry = cache.ranges[rangeKey];
+  if (!entry
+    || entry.facility !== PREFERRED_FACILITY_NAME
+    || !entry.streaks
+    || typeof entry.streaks !== 'object') {
+    return null;
+  }
+  return entry.streaks;
+}
+
+function saveCachedHistoryStreaks(rangeKey, streaks) {
+  const existing = loadJson(HISTORY_STREAK_STORAGE_KEY);
+  const cache = existing
+    && existing.version === HISTORY_CACHE_VERSION
+    && existing.ranges
+    && typeof existing.ranges === 'object'
+    ? existing
+    : { version: HISTORY_CACHE_VERSION, ranges: {} };
+  cache.version = HISTORY_CACHE_VERSION;
+  cache.ranges = cache.ranges || {};
+  cache.ranges[rangeKey] = {
+    facility: PREFERRED_FACILITY_NAME,
+    fetchedAt: new Date().toISOString(),
+    streaks,
+  };
+  const entries = Object.entries(cache.ranges);
+  if (entries.length > 5) {
+    entries.sort((a, b) => String(a[1]?.fetchedAt || '').localeCompare(String(b[1]?.fetchedAt || '')));
+    while (entries.length > 5) {
+      const [oldestKey] = entries.shift();
+      delete cache.ranges[oldestKey];
+    }
+  }
+  saveJson(HISTORY_STREAK_STORAGE_KEY, cache);
+}
+
+function getOrCreateDeviceId() {
+  let id = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+  if (!id) {
+    const random = (window.crypto && typeof window.crypto.randomUUID === 'function')
+      ? window.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    id = `trinity-web-${random}`;
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, id);
+  }
+  return id;
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function getInitials(name) {
+  const parts = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function displayName(player) {
+  const guests = Math.max(0, Number(player?.guestsInvitedCount) || 0);
+  return guests > 0 ? `${player.name} + ${guests}` : player.name;
+}
+
+function streakLabel(streak) {
+  const days = Number(streak) || 0;
+  if (days < 2) return '';
+  return `${days >= 4 ? '🔥 ' : ''}${days}-day streak`;
+}
+
+function getIstDateRange(days = 7) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const map = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  const start = Date.UTC(Number(map.year), Number(map.month) - 1, Number(map.day));
+  return Array.from({ length: days }, (_, index) => (
+    new Date(start + index * 86400000).toISOString().slice(0, 10)
+  ));
+}
+
+function parseDateOnly(dateString) {
+  const [year, month, day] = String(dateString).slice(0, 10).split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+function getDateRangeBefore(dateString, days) {
+  const start = parseDateOnly(dateString).getTime();
+  return Array.from({ length: days }, (_, index) => (
+    new Date(start - (days - index) * 86400000).toISOString().slice(0, 10)
+  ));
+}
+
+function historyRangeKey(dates) {
+  if (!dates || !dates.length) return '';
+  return `${dates[0]}:${dates[dates.length - 1]}`;
+}
+
+function formatDateLabel(dateString, compact = false) {
+  const date = new Date(`${String(dateString).slice(0, 10)}T12:00:00+05:30`);
+  if (Number.isNaN(date.getTime())) return String(dateString);
+  const options = compact
+    ? { month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' }
+    : { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' };
+  return new Intl.DateTimeFormat('en-IN', options).format(date);
+}
+
+function formatTime(timeString) {
+  const match = String(timeString || '').match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return String(timeString || 'Time TBD');
+  let hour = Number(match[1]);
+  const minute = match[2];
+  const suffix = hour >= 12 ? 'PM' : 'AM';
+  hour = hour % 12 || 12;
+  return `${hour}:${minute} ${suffix}`;
+}
+
+function longestStreak(dateStrings) {
+  const timestamps = [...new Set(dateStrings)].map((value) => parseDateOnly(value).getTime()).sort((a, b) => a - b);
+  if (!timestamps.length) return 0;
+  let longest = 1;
+  let current = 1;
+  for (let i = 1; i < timestamps.length; i += 1) {
+    if (timestamps[i] - timestamps[i - 1] === 86400000) {
+      current += 1;
+      longest = Math.max(longest, current);
+    } else {
+      current = 1;
+    }
+  }
+  return longest;
+}
+
+function computeHistoricalStreaks(historyGames, historyDates) {
+  if (!historyDates.length) return {};
+  const endDate = historyDates[historyDates.length - 1];
+  const players = new Map();
+  for (const game of historyGames) {
+    const seenInGame = new Set();
+    for (const player of game.players) {
+      const key = player.userId || player.id || player.name;
+      if (!key || seenInGame.has(key)) continue;
+      seenInGame.add(key);
+      let datesBySport = players.get(key);
+      if (!datesBySport) {
+        datesBySport = new Map();
+        players.set(key, datesBySport);
+      }
+      const sport = game.sport || 'Unknown';
+      if (!datesBySport.has(sport)) datesBySport.set(sport, new Set());
+      datesBySport.get(sport).add(game.date);
+    }
+  }
+
+  const streaks = {};
+  for (const [key, datesBySport] of players.entries()) {
+    let best = 0;
+    for (const dateSet of datesBySport.values()) {
+      let count = 0;
+      let cursor = parseDateOnly(endDate).getTime();
+      while (count < historyDates.length && dateSet.has(new Date(cursor).toISOString().slice(0, 10))) {
+        count += 1;
+        cursor -= 86400000;
+      }
+      if (count > best) best = count;
+    }
+    streaks[key] = best;
+  }
+  return streaks;
+}
+
+function getPlayerRating(key) {
+  if (typeof state.ratings[key] === 'number') return state.ratings[key];
+  let hash = 2166136261;
+  for (const char of String(key || 'player')) {
+    hash ^= char.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  const rating = Number((3.6 + ((hash >>> 0) % 140) / 100).toFixed(1));
+  state.ratings[key] = rating;
+  saveJson(RATINGS_STORAGE_KEY, state.ratings);
+  return rating;
+}
+
+function setButtonLoading(button, loading, label) {
+  if (loading) {
+    button.dataset.originalLabel = button.textContent;
+    button.disabled = true;
+    button.textContent = label;
+  } else {
+    button.disabled = false;
+    button.textContent = button.dataset.originalLabel || label;
+  }
+}
+
+function showToast(message, isError = false) {
+  const toast = document.createElement('div');
+  toast.className = `toast${isError ? ' error' : ''}`;
+  toast.textContent = message;
+  toastRoot.appendChild(toast);
+  setTimeout(() => toast.remove(), 4200);
+}
+
+async function apiFetch(path, { method = 'GET', auth = true, body } = {}) {
+  const headers = {
+    client: 'tintin',
+    'device-id': state.deviceId,
+  };
+  if (auth) {
+    if (!state.auth?.accessToken) {
+      const error = new Error('Please sign in again.');
+      error.status = 401;
+      throw error;
+    }
+    headers.Accept = 'application/json';
+    headers.Authorization = `Bearer ${state.auth.accessToken}`;
+    headers['app-platform'] = 'android';
+  } else {
+    headers.Accept = '*/*';
+  }
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (networkError) {
+    const error = new Error('Could not reach the Game Theory API.');
+    error.cause = networkError;
+    throw error;
+  }
+
+  const text = await response.text();
+  let payload = {};
+  try {
+    payload = text ? JSON.parse(text) : {};
+  } catch {
+    payload = { message: text };
+  }
+
+  if (!response.ok) {
+    const nestedError = payload?.error;
+    const message = (typeof nestedError === 'string' ? nestedError : nestedError?.message)
+      || payload?.message
+      || payload?.toast
+      || `Request failed (${response.status})`;
+    const error = new Error(message);
+    error.status = response.status;
+    error.payload = payload;
+    throw error;
+  }
+
+  if (payload && payload.success === false) {
+    const message = payload?.message || payload?.toast || 'The Game Theory API rejected the request.';
+    const error = new Error(message);
+    error.status = response.status;
+    error.payload = payload;
+    throw error;
+  }
+
+  return payload;
+}
+
+function showAuthOverlay(message = '') {
+  authOverlay.classList.remove('hidden');
+  authStepPhone.classList.remove('hidden');
+  authStepOtp.classList.add('hidden');
+  phoneError.textContent = message || '';
+  otpError.textContent = '';
+  dashboardView.classList.add('hidden');
+  loadingView.classList.add('hidden');
+  logoutBtn.classList.add('hidden');
+  navbarUser.textContent = '';
+  document.body.style.overflow = 'hidden';
+  setTimeout(() => phoneInput.focus(), 50);
+}
+
+function hideAuthOverlay() {
+  authOverlay.classList.add('hidden');
+  document.body.style.overflow = '';
+}
+
+function clearAuth() {
+  state.auth = null;
+  localStorage.removeItem(AUTH_STORAGE_KEY);
+  state.games = [];
+  state.historyRange = [];
+  state.historyStreaks = {};
+  state.allInsights = null;
+  dashboardContent.innerHTML = '';
+}
+
+function showDashboardShell() {
+  dashboardView.classList.remove('hidden');
+  logoutBtn.classList.remove('hidden');
+  navbarUser.textContent = state.auth?.fullName || state.auth?.userId || '';
+}
+
+async function handleSendOtp(event) {
+  event.preventDefault();
+  const phone = phoneInput.value.replace(/\D/g, '');
+  if (phone.length !== 10) {
+    phoneError.textContent = 'Enter a valid 10-digit phone number.';
+    return;
+  }
+  phoneError.textContent = '';
+  setButtonLoading(sendOtpBtn, true, 'Sending OTP…');
+  try {
+    await apiFetch('/auth/v1/login/otp', {
+      method: 'POST',
+      auth: false,
+      body: { phoneNumber: phone, countryCode: '91' },
+    });
+    state.pendingPhone = phone;
+    authStepPhone.classList.add('hidden');
+    authStepOtp.classList.remove('hidden');
+    otpSubtitle.textContent = `We sent a code to +91 ${phone}.`;
+    otpInput.value = '';
+    otpError.textContent = '';
+    otpInput.focus();
+    showToast('OTP sent.');
+  } catch (error) {
+    phoneError.textContent = error.message || 'Could not send OTP.';
+  } finally {
+    setButtonLoading(sendOtpBtn, false, 'Send OTP');
+  }
+}
+
+async function handleVerifyOtp(event) {
+  event.preventDefault();
+  const otp = otpInput.value.replace(/\D/g, '');
+  if (otp.length < 4) {
+    otpError.textContent = 'Enter the OTP you received.';
+    return;
+  }
+  otpError.textContent = '';
+  setButtonLoading(verifyOtpBtn, true, 'Verifying…');
+  try {
+    const payload = await apiFetch('/auth/v1/login/verify-otp', {
+      method: 'POST',
+      auth: false,
+      body: { phoneNumber: state.pendingPhone, countryCode: '91', otp },
+    });
+    const source = payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+    const accessToken = source?.accessToken;
+    const userId = source?.userId;
+    if (!accessToken || !userId) {
+      throw new Error(payload?.message || payload?.toast || 'OTP verification did not return a token.');
+    }
+    state.auth = {
+      accessToken,
+      refreshToken: source?.refreshToken || '',
+      userId,
+      fullName: source?.fullName || '',
+    };
+    saveJson(AUTH_STORAGE_KEY, state.auth);
+    hideAuthOverlay();
+    showDashboardShell();
+    await loadDashboardData();
+    showToast('Signed in. Loading live games…');
+  } catch (error) {
+    otpError.textContent = error.message || 'Could not verify the OTP.';
+  } finally {
+    setButtonLoading(verifyOtpBtn, false, 'Verify');
+  }
+}
+
+function mapWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  return Promise.all(workers).then(() => results);
+}
+
+function normalizeDetailsResponse(payload) {
+  if (payload?.data && typeof payload.data === 'object') return payload.data;
+  return payload || {};
+}
+
+function buildGame(item, details, date) {
+  const sportName = item?.sport?.name || details.sportName || 'Sport';
+  const facilityName = details.facilityName || item?.facility?.name || PREFERRED_FACILITY_NAME;
+  const players = Array.isArray(details.playerList)
+    ? details.playerList
+        .filter((player) => player && typeof player === 'object')
+        .map((player) => {
+          const name = String(player.firstName || player.name || 'Player');
+          const userId = String(player.userId || player.id || name);
+          return {
+            id: String(player.id || userId),
+            userId,
+            name,
+            profilePictureUrl: String(player.profilePictureUrl || ''),
+            guestsInvitedCount: Math.max(0, Number(player.guestsInvitedCount) || 0),
+          };
+        })
+    : [];
+
+  const skillLevels = Array.isArray(item?.skillLevels) && item.skillLevels.length
+    ? item.skillLevels.map(String)
+    : (Array.isArray(details.skillLevels) ? details.skillLevels.map(String) : []);
+  const skillKey = skillLevels.length ? skillLevels.join(' / ') : 'Open';
+
+  return {
+    id: String(item?.id || details.membershipBookingId || ''),
+    date,
+    startTime: String(item?.startTime || details.startTime || ''),
+    duration: item?.duration ?? details.duration ?? null,
+    sport: String(sportName),
+    name: String(item?.name || `${sportName} - Game`),
+    skillLevels,
+    skillKey,
+    facility: String(facilityName),
+    facilityId: String(item?.facility?._id || details.facilityId || ''),
+    sportId: String(item?.sport?._id || details.sportId || ''),
+    filledCapacity: Number.isFinite(Number(item?.filledCapacity)) ? Number(item.filledCapacity) : Number(details.filledCapacity ?? 0),
+    allowedCapacity: Number.isFinite(Number(item?.allowedCapacity)) ? Number(item.allowedCapacity) : Number(details.allowedCapacity ?? 0),
+    players,
+    status: String(item?.status || ''),
+    isBooked: details.isBooked === true,
+    isWaitlisted: details.isWaitlisted === true,
+  };
+}
+
+async function fetchGamesForDates(dates, clusterId, progressLabel) {
+  const listPayloads = await mapWithConcurrency(dates, 4, async (date) => {
+    const payload = await apiFetch(
+      `/membership-booking/v1/booking/membership/list?clubId=${encodeURIComponent(clusterId)}&date=${encodeURIComponent(date)}`
+    );
+    return { date, payload };
+  });
+
+  const candidates = [];
+  const seen = new Set();
+  for (const { date, payload } of listPayloads) {
+    const items = Array.isArray(payload?.data?.membershipBookingResponse)
+      ? payload.data.membershipBookingResponse
+      : [];
+    for (const item of items) {
+      if (!item || item.type !== 'MEMBERSHIP_BOOKING' || item.gameTypeFilterTag !== 'GAMES') continue;
+      if (String(item.facility?.name || '') !== PREFERRED_FACILITY_NAME) continue;
+      const id = String(item.id || '');
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      candidates.push({ item, date });
+    }
+  }
+
+  if (!candidates.length) return [];
+
+  let completed = 0;
+  const games = [];
+  loadingText.textContent = `${progressLabel} 0/${candidates.length}`;
+  await mapWithConcurrency(candidates, 6, async ({ item, date }) => {
+    const params = new URLSearchParams({
+      id: String(item.id),
+      type: 'MEMBERSHIP_BOOKING',
+      sportId: String(item.sport?._id || ''),
+      facilityId: String(item.facility?._id || ''),
+      eventDate: String(item.eventDate || date).slice(0, 10),
+      startTime: String(item.startTime || ''),
+      userId: String(state.auth.userId || ''),
+    });
+    try {
+      const detailsPayload = await apiFetch(`/membership-booking/tintin/v1/booking/membership?${params.toString()}`);
+      const details = normalizeDetailsResponse(detailsPayload);
+      const game = buildGame(item, details, date);
+      if (game.id) games.push(game);
+    } catch (error) {
+      if (error.status === 401) throw error;
+      state.failures += 1;
+    } finally {
+      completed += 1;
+      loadingText.textContent = `${progressLabel} ${completed}/${candidates.length}`;
+    }
+  });
+
+  games.sort((a, b) => (
+    a.date.localeCompare(b.date)
+    || a.startTime.localeCompare(b.startTime)
+    || a.sport.localeCompare(b.sport)
+    || a.skillKey.localeCompare(b.skillKey)
+  ));
+  return games;
+}
+
+async function loadDashboardData() {
+  if (!state.auth?.accessToken) {
+    showAuthOverlay();
+    return;
+  }
+  hideAuthOverlay();
+  showDashboardShell();
+  loadingView.classList.remove('hidden');
+  dashboardContent.innerHTML = '';
+  loadingText.textContent = 'Fetching the next 7 days from Game Theory…';
+  state.failures = 0;
+
+  try {
+    state.dateRange = getIstDateRange(7);
+    state.historyRange = getDateRangeBefore(state.dateRange[0], HISTORY_DAYS);
+    const rangeKey = historyRangeKey(state.historyRange);
+    const cachedHistoryStreaks = readCachedHistoryStreaks(rangeKey);
+
+    const clusterPayload = await apiFetch('/membership/v1/tintin/membership/all-access-clusters');
+    const clusters = Array.isArray(clusterPayload?.data) ? clusterPayload.data : [];
+    const cluster = clusters.find((item) => String(item?.name || '').toLowerCase() === PREFERRED_CLUSTER_NAME.toLowerCase());
+    if (!cluster?.id) {
+      throw new Error(`Could not find the ${PREFERRED_CLUSTER_NAME} cluster.`);
+    }
+    state.clusterName = cluster.name;
+
+    loadingText.textContent = 'Fetching activity lists for Double Road…';
+    const games = await fetchGamesForDates(state.dateRange, cluster.id, 'Loading game rosters…');
+
+    let historyStreaks = cachedHistoryStreaks;
+    if (!historyStreaks) {
+      loadingText.textContent = 'Fetching historical activity lists…';
+      try {
+        const failuresBeforeHistory = state.failures;
+        const historyGames = await fetchGamesForDates(
+          state.historyRange,
+          cluster.id,
+          'Loading historical rosters…'
+        );
+        historyStreaks = computeHistoricalStreaks(historyGames, state.historyRange);
+        if (state.failures === failuresBeforeHistory) {
+          saveCachedHistoryStreaks(rangeKey, historyStreaks);
+        }
+      } catch (historyError) {
+        if (historyError.status === 401) throw historyError;
+        state.failures += 1;
+        historyStreaks = {};
+      }
+    }
+
+    state.games = games;
+    state.historyStreaks = historyStreaks || {};
+    state.allInsights = computeInsights(games);
+    hideLoadingAndRender();
+    if (state.failures > 0) {
+      showToast(`${state.failures} request(s) could not be loaded.`, true);
+    }
+  } catch (error) {
+    if (error.status === 401) {
+      clearAuth();
+      showAuthOverlay('Your session expired. Please sign in again.');
+      return;
+    }
+    loadingView.classList.add('hidden');
+    dashboardContent.innerHTML = `
+      <div class="section-card">
+        <div class="section-header">
+          <div>
+            <h2>Could not load the dashboard</h2>
+            <p>${escapeHtml(error.message || 'Something went wrong while fetching Game Theory data.')}</p>
+          </div>
+        </div>
+        <button class="btn-primary" type="button" data-retry>Try again</button>
+      </div>
+    `;
+  }
+}
+
+function hideLoadingAndRender() {
+  loadingView.classList.add('hidden');
+  showDashboardShell();
+  renderDashboardShell();
+}
+
+function computeInsights(games) {
+  const players = new Map();
+  for (const game of games) {
+    const uniqueKeys = new Set();
+    for (const player of game.players) {
+      const key = player.userId || player.id || player.name;
+      if (uniqueKeys.has(key)) continue;
+      uniqueKeys.add(key);
+      let record = players.get(key);
+      if (!record) {
+        record = {
+          userId: key,
+          name: player.name,
+          profilePictureUrl: player.profilePictureUrl || '',
+          guestsInvitedCount: player.guestsInvitedCount || 0,
+          games: [],
+          dates: new Set(),
+          sports: new Set(),
+        };
+        players.set(key, record);
+      }
+      if (!record.profilePictureUrl && player.profilePictureUrl) {
+        record.profilePictureUrl = player.profilePictureUrl;
+      }
+      record.guestsInvitedCount = Math.max(
+        record.guestsInvitedCount || 0,
+        Number(player.guestsInvitedCount) || 0
+      );
+      record.games.push(game);
+      record.dates.add(game.date);
+      record.sports.add(game.sport);
+    }
+  }
+
+  for (const record of players.values()) {
+    record.count = record.games.length;
+    record.streak = Object.prototype.hasOwnProperty.call(state.historyStreaks || {}, record.userId)
+      ? Math.max(0, Number(state.historyStreaks[record.userId]) || 0)
+      : 0;
+    record.rating = getPlayerRating(record.userId);
+    record.badges = [];
+    if (record.streak >= 2) record.badges.push(streakLabel(record.streak));
+    if (record.count >= 4) record.badges.push('🏆 Volume');
+    if (record.dates.size >= 3) record.badges.push('🎯 Consistent');
+    if (record.rating >= 4.5) record.badges.push('⭐ Top Rated');
+  }
+
+  const allPlayers = [...players.values()];
+  const frequent = [...allPlayers]
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, 5);
+  const rated = [...allPlayers]
+    .sort((a, b) => b.rating - a.rating || b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, 5);
+  const streaks = allPlayers
+    .filter((player) => player.streak >= 2)
+    .sort((a, b) => b.streak - a.streak || b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, 5);
+  const openSpots = games.reduce((total, game) => (
+    total + Math.max(0, (Number(game.allowedCapacity) || 0) - (Number(game.filledCapacity) || 0))
+  ), 0);
+  const totalCapacity = games.reduce((total, game) => total + Math.max(0, Number(game.allowedCapacity) || 0), 0);
+  const totalFilled = games.reduce((total, game) => total + Math.max(0, Number(game.filledCapacity) || 0), 0);
+  const occupancyPercent = totalCapacity > 0 ? Math.round((totalFilled / totalCapacity) * 100) : 0;
+
+  return {
+    players,
+    allPlayers,
+    frequent,
+    rated,
+    streaks,
+    stats: {
+      gameCount: games.length,
+      activePlayers: allPlayers.length,
+      openSpots,
+      totalFilled,
+      totalCapacity,
+      occupancyPercent,
+    },
+  };
+}
+
+function getFilteredGames() {
+  const { date, sport, skill, query } = state.filters;
+  const search = query.trim().toLowerCase();
+  return state.games.filter((game) => {
+    if (date !== 'all' && game.date !== date) return false;
+    if (sport !== 'all' && game.sport !== sport) return false;
+    if (skill !== 'all' && game.skillKey !== skill) return false;
+    if (search && !game.players.some((player) => player.name.toLowerCase().includes(search))) return false;
+    return true;
+  });
+}
+
+function renderDashboardShell() {
+  const dateOptions = state.dateRange.map((date) => (
+    `<option value="${escapeHtml(date)}">${escapeHtml(formatDateLabel(date))}</option>`
+  )).join('');
+  const sports = [...new Set(state.games.map((game) => game.sport))].sort();
+  const defaultSport = sports.includes('Badminton') ? 'Badminton' : 'all';
+  state.defaultSport = defaultSport;
+  state.filters.sport = defaultSport;
+  const sportOptions = sports.map((sport) => (
+    `<option value="${escapeHtml(sport)}"${sport === state.filters.sport ? ' selected' : ''}>${escapeHtml(sport)}</option>`
+  )).join('');
+  const skills = [...new Set(state.games.map((game) => game.skillKey))].sort();
+  const skillOptions = skills.map((skill) => (
+    `<option value="${escapeHtml(skill)}">${escapeHtml(skill)}</option>`
+  )).join('');
+
+  dashboardContent.innerHTML = `
+    <div class="hero-card">
+      <div class="hero-content">
+        <div class="hero-title">Game Theory: Uncut</div>
+        <div class="hero-subtitle">Less Scrolling, More Smashing</div>
+        <div class="hero-stats">
+          <span class="hero-stat">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            <span>${escapeHtml(formatDateLabel(state.dateRange[0] || ''))} – ${escapeHtml(formatDateLabel(state.dateRange[state.dateRange.length - 1] || ''))}</span>
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <div id="statsContainer"></div>
+
+    <div class="filter-card">
+      <div class="filter-grid">
+        <div class="filter-field">
+          <label for="filterDate">Date</label>
+          <select id="filterDate" class="filter-input">
+            <option value="all">All 7 days</option>
+            ${dateOptions}
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="filterSport">Sport</label>
+          <select id="filterSport" class="filter-input">
+            <option value="all">All sports</option>
+            ${sportOptions}
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="filterSkill">Skill level</label>
+          <select id="filterSkill" class="filter-input">
+            <option value="all">All levels</option>
+            ${skillOptions}
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="filterSearch">Player search</label>
+          <input id="filterSearch" class="filter-input" type="search" placeholder="Search a player…" autocomplete="off">
+        </div>
+        <button id="resetFilters" class="btn-secondary filter-reset" type="button">Reset</button>
+      </div>
+    </div>
+
+    <div id="filteredContent"></div>
+  `;
+
+  document.getElementById('filterDate').addEventListener('change', (event) => {
+    state.filters.date = event.target.value;
+    updateDashboard();
+  });
+  document.getElementById('filterSport').addEventListener('change', (event) => {
+    state.filters.sport = event.target.value;
+    updateDashboard();
+  });
+  document.getElementById('filterSkill').addEventListener('change', (event) => {
+    state.filters.skill = event.target.value;
+    updateDashboard();
+  });
+  document.getElementById('filterSearch').addEventListener('input', (event) => {
+    state.filters.query = event.target.value;
+    updateDashboard();
+  });
+  document.getElementById('resetFilters').addEventListener('click', () => {
+    state.filters = { date: 'all', sport: state.defaultSport || 'all', skill: 'all', query: '' };
+    document.getElementById('filterDate').value = 'all';
+    document.getElementById('filterSport').value = state.filters.sport;
+    document.getElementById('filterSkill').value = 'all';
+    document.getElementById('filterSearch').value = '';
+    updateDashboard();
+  });
+
+  updateDashboard();
+}
+
+function getStatsGames() {
+  const sport = state.filters.sport;
+  if (!sport || sport === 'all') return state.games;
+  return state.games.filter((game) => game.sport === sport);
+}
+
+function updateDashboard() {
+  const games = getFilteredGames();
+  const insights = computeInsights(games);
+  const statsInsights = computeInsights(getStatsGames());
+  const statsContainer = document.getElementById('statsContainer');
+  const filteredContent = document.getElementById('filteredContent');
+  if (!statsContainer || !filteredContent) return;
+  statsContainer.innerHTML = renderStatsHtml(statsInsights.stats);
+  filteredContent.innerHTML = renderSectionsHtml(games, insights);
+}
+
+function renderStatsHtml(stats) {
+  return `
+    <div class="stats-container">
+      <div class="stat-card stat-card-upcoming">
+        <div class="stat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+            <line x1="16" y1="2" x2="16" y2="6"></line>
+            <line x1="8" y1="2" x2="8" y2="6"></line>
+            <line x1="3" y1="10" x2="21" y2="10"></line>
+          </svg>
+        </div>
+        <div>
+          <div class="stat-label">Upcoming Games</div>
+          <div class="stat-value">${stats.gameCount}</div>
+          <div class="stat-subtitle">In the selected view</div>
+        </div>
+      </div>
+      <div class="stat-card stat-card-players">
+        <div class="stat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+            <circle cx="9" cy="7" r="4"></circle>
+          </svg>
+        </div>
+        <div>
+          <div class="stat-label">Active Players</div>
+          <div class="stat-value">${stats.activePlayers}</div>
+          <div class="stat-subtitle">Unique players</div>
+        </div>
+      </div>
+      <div class="stat-card stat-card-open">
+        <div class="stat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+            <rect x="3" y="4" width="18" height="16" rx="1"></rect>
+            <line x1="12" y1="4" x2="12" y2="20"></line>
+            <line x1="3" y1="9.5" x2="21" y2="9.5"></line>
+            <line x1="3" y1="14.5" x2="21" y2="14.5"></line>
+          </svg>
+        </div>
+        <div>
+          <div class="stat-label">Open Spots</div>
+          <div class="stat-value">${stats.openSpots}</div>
+          <div class="stat-subtitle">Across these games</div>
+        </div>
+      </div>
+      <div class="stat-card stat-card-occupancy">
+        <div class="stat-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M4 19V5"></path>
+            <path d="M4 19h16"></path>
+            <rect x="7" y="12" width="3" height="7"></rect>
+            <rect x="12" y="8" width="3" height="11"></rect>
+            <rect x="17" y="4" width="3" height="15"></rect>
+          </svg>
+        </div>
+        <div>
+          <div class="stat-label">Occupancy</div>
+          <div class="stat-value">${stats.occupancyPercent}%</div>
+          <div class="stat-subtitle">${stats.totalFilled}/${stats.totalCapacity} spots filled</div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function avatarHtml(player, extraClass = '') {
+  const initials = getInitials(player.name);
+  if (player.profilePictureUrl) {
+    return `<span class="avatar ${extraClass}"><img src="${escapeHtml(player.profilePictureUrl)}" alt="${escapeHtml(initials)}" loading="lazy"></span>`;
+  }
+  return `<span class="avatar ${extraClass}">${escapeHtml(initials)}</span>`;
+}
+
+function capacityBadge(game) {
+  const allowed = Number(game.allowedCapacity) || 0;
+  const filled = Number(game.filledCapacity) || 0;
+  if (!allowed) return '<span class="capacity-badge capacity-unknown">Unknown</span>';
+  if (filled >= allowed) return '<span class="capacity-badge capacity-full">Full</span>';
+  if (filled / allowed >= 0.8) return '<span class="capacity-badge capacity-nearly-full">Nearly Full</span>';
+  return '<span class="capacity-badge capacity-open">Open</span>';
+}
+
+function renderGameCard(game) {
+  const today = getIstDateRange(1)[0] === game.date;
+  const avatars = game.players.slice(0, 5).map((player) => avatarHtml(player)).join('');
+  const more = game.players.length > 5 ? `<span class="avatar avatar-more">+${game.players.length - 5}</span>` : '';
+  const names = game.players.length
+    ? game.players.map(displayName).join(', ')
+    : 'No players listed';
+  return `
+    <button class="game-card" type="button" data-game-id="${escapeHtml(game.id)}">
+      <div class="game-card-top">
+        <div>
+          <div class="game-date-line">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            <span>${escapeHtml(today ? 'Today' : formatDateLabel(game.date))}</span>
+          </div>
+          <div class="game-title">${escapeHtml(game.sport)} — Game</div>
+          <div class="game-time">${escapeHtml(formatTime(game.startTime))} IST</div>
+        </div>
+        ${capacityBadge(game)}
+      </div>
+      <div class="game-meta">
+        <span class="meta-chip skill">${escapeHtml(game.skillKey)}</span>
+        <span class="meta-chip">${escapeHtml(game.facility)}</span>
+      </div>
+      <div class="game-stats-row">
+        <div class="game-stat">
+          <span class="game-stat-label">Players</span>
+          <span class="game-stat-value">${game.filledCapacity}/${game.allowedCapacity}</span>
+        </div>
+        <div class="game-stat">
+          <span class="game-stat-label">Vacancy</span>
+          <span class="game-stat-value">${Math.max(0, (Number(game.allowedCapacity) || 0) - (Number(game.filledCapacity) || 0))}</span>
+        </div>
+      </div>
+      <div class="avatar-list">${avatars}${more}</div>
+      <div class="participant-names">${escapeHtml(names)}</div>
+    </button>
+  `;
+}
+
+function renderLeaderRows(players, mode) {
+  if (!players.length) return '<div class="empty-state">Not enough data yet.</div>';
+  return players.map((player, index) => `
+    <button class="leader-row" type="button" data-player-id="${escapeHtml(player.userId)}">
+      <span class="rank">${index + 1}</span>
+      ${avatarHtml(player)}
+      <span class="leader-name">${escapeHtml(displayName(player))}</span>
+      <span class="leader-value ${mode === 'rating' ? 'rating' : ''}">${mode === 'rating'
+        ? `${player.rating.toFixed(1)} ★`
+        : `${player.count} games`}</span>
+    </button>
+  `).join('');
+}
+
+function renderSectionsHtml(games, insights) {
+  const gamesSection = `
+    <section class="section-card">
+      <div class="section-header">
+        <div>
+          <h2>Upcoming Games</h2>
+          <p>${games.length} game${games.length === 1 ? '' : 's'} at ${escapeHtml(state.facilityName)}</p>
+        </div>
+        <span class="section-count">Next 7 days · Asia/Kolkata</span>
+      </div>
+      ${games.length ? `<div class="games-grid">${games.map(renderGameCard).join('')}</div>` : '<div class="empty-state">No games match those filters.</div>'}
+    </section>
+  `;
+
+  const leaderboardsSection = `
+    <section class="section-card">
+      <div class="section-header">
+        <div>
+          <h2>Leaderboards</h2>
+          <p>Frequent players and prototype ratings</p>
+        </div>
+      </div>
+      <div class="leaderboard-columns">
+        <div class="leaderboard-card">
+          <h3>Most Frequent Players</h3>
+          ${renderLeaderRows(insights.frequent, 'games')}
+        </div>
+        <div class="leaderboard-card">
+          <h3>Top Rated <span class="leader-sub">random prototype ratings</span></h3>
+          ${renderLeaderRows(insights.rated, 'rating')}
+        </div>
+      </div>
+    </section>
+  `;
+
+  return `${gamesSection}${leaderboardsSection}`;
+}
+
+function closeModal() {
+  modalRoot.innerHTML = '';
+  document.body.style.overflow = '';
+}
+
+function openGameModal(gameId) {
+  const game = state.games.find((item) => item.id === gameId);
+  if (!game) return;
+  const playerRows = game.players.length
+    ? game.players.map((player) => {
+        const rec = state.allInsights?.players.get(player.userId);
+        const streakText = rec ? streakLabel(rec.streak) : '';
+        return `
+          <div class="detail-player-row">
+            ${avatarHtml(player)}
+            <span class="detail-player-name">${escapeHtml(displayName(player))}</span>
+            <span class="detail-player-meta">${escapeHtml(streakText)}</span>
+          </div>
+        `;
+      }).join('')
+    : '<div class="empty-state">No players listed.</div>';
+
+  modalRoot.innerHTML = `
+    <div class="game-detail-modal" data-modal-backdrop>
+      <div class="game-detail-card">
+        <div class="detail-header">
+          <div>
+            <h2 class="detail-title">${escapeHtml(game.sport)} — Game</h2>
+            <p class="detail-subtitle">${escapeHtml(formatDateLabel(game.date))} · ${escapeHtml(formatTime(game.startTime))} IST · ${escapeHtml(game.facility)}</p>
+          </div>
+          <button class="btn-close" type="button" data-close-modal aria-label="Close">×</button>
+        </div>
+        <div class="detail-grid">
+          <div class="detail-stat"><div class="label">Skill level</div><div class="value" style="font-size:15px">${escapeHtml(game.skillKey)}</div></div>
+          <div class="detail-stat"><div class="label">Players</div><div class="value">${game.filledCapacity}/${game.allowedCapacity}</div></div>
+          <div class="detail-stat"><div class="label">Vacancy</div><div class="value">${Math.max(0, (Number(game.allowedCapacity) || 0) - (Number(game.filledCapacity) || 0))}</div></div>
+        </div>
+        <h3>Roster</h3>
+        <div class="detail-player-list roster-grid">${playerRows}</div>
+      </div>
+    </div>
+  `;
+  document.body.style.overflow = 'hidden';
+}
+
+function openPlayerModal(playerId) {
+  const player = state.allInsights?.players.get(playerId);
+  if (!player) return;
+  const gameRows = [...player.games]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime))
+    .map((game) => `
+      <div class="detail-player-row">
+        <span class="detail-player-name">${escapeHtml(formatDateLabel(game.date))} · ${escapeHtml(formatTime(game.startTime))}</span>
+        <span class="detail-player-meta">${escapeHtml(game.sport)} · ${game.filledCapacity}/${game.allowedCapacity} · ${escapeHtml(game.skillKey)}</span>
+      </div>
+    `).join('');
+
+  modalRoot.innerHTML = `
+    <div class="game-detail-modal" data-modal-backdrop>
+      <div class="game-detail-card">
+        <div class="detail-header">
+          <div>
+            <h2 class="detail-title">${escapeHtml(displayName(player))}</h2>
+            <p class="detail-subtitle">${player.count} game${player.count === 1 ? '' : 's'} · ${player.streak}-day streak · ${player.rating.toFixed(1)} ★</p>
+          </div>
+          <button class="btn-close" type="button" data-close-modal aria-label="Close">×</button>
+        </div>
+        <div class="tags" style="margin-bottom:14px">
+          ${player.badges.map((badge) => `<span class="tag">${escapeHtml(badge)}</span>`).join('')}
+          <span class="tag rating">Rating: ${player.rating.toFixed(1)} ★</span>
+        </div>
+        <h3>Games in this view</h3>
+        <div class="detail-player-list">${gameRows}</div>
+        <div class="suggested-note">Ratings are random prototype values until you set real ratings.</div>
+      </div>
+    </div>
+  `;
+  document.body.style.overflow = 'hidden';
+}
+
+function bindEvents() {
+  phoneForm.addEventListener('submit', handleSendOtp);
+  otpForm.addEventListener('submit', handleVerifyOtp);
+  changePhoneBtn.addEventListener('click', () => {
+    authStepOtp.classList.add('hidden');
+    authStepPhone.classList.remove('hidden');
+    phoneError.textContent = '';
+    otpError.textContent = '';
+    phoneInput.focus();
+  });
+  phoneInput.addEventListener('input', () => {
+    phoneInput.value = phoneInput.value.replace(/\D/g, '').slice(0, 10);
+  });
+  otpInput.addEventListener('input', () => {
+    otpInput.value = otpInput.value.replace(/\D/g, '').slice(0, 6);
+  });
+  logoutBtn.addEventListener('click', () => {
+    clearAuth();
+    showAuthOverlay();
+  });
+
+  dashboardContent.addEventListener('click', (event) => {
+    const retry = event.target.closest('[data-retry]');
+    if (retry) {
+      loadDashboardData();
+      return;
+    }
+    const gameCard = event.target.closest('.game-card');
+    if (gameCard) {
+      openGameModal(gameCard.dataset.gameId);
+      return;
+    }
+    const playerButton = event.target.closest('[data-player-id]');
+    if (playerButton) {
+      openPlayerModal(playerButton.dataset.playerId);
+    }
+  });
+
+  modalRoot.addEventListener('click', (event) => {
+    if (event.target === modalRoot || event.target.closest('[data-close-modal]') || event.target.matches('[data-modal-backdrop]')) {
+      closeModal();
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeModal();
+  });
+}
+
+async function init() {
+  bindEvents();
+  if (state.auth?.accessToken) {
+    hideAuthOverlay();
+    showDashboardShell();
+    await loadDashboardData();
+  } else {
+    showAuthOverlay();
+  }
+}
+
+init();
