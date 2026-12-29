@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#090F0F">
   <title>Game Theory: Uncut</title>
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=20261229b">
 </head>
 <body>
   <nav class="navbar">
@@ -15,6 +15,7 @@
       </div>
       <div class="navbar-actions">
         <span id="navbarUser" class="navbar-user"></span>
+        <button id="refreshBtn" class="btn-secondary btn-small hidden" type="button">Refresh</button>
         <button id="logoutBtn" class="btn-secondary btn-small hidden" type="button">Log out</button>
       </div>
     </div>
@@ -28,6 +29,9 @@
           <span>Game Theory: Uncut</span>
         </div>
         <p class="auth-brand-subtitle">Double Road badminton games, players, streaks, and badges.</p>
+        <p class="auth-disclaimer">
+          <strong>Unofficial view.</strong> This is not the official Game Theory website — it’s a community-made view they forgot to build.
+        </p>
 
         <div id="authStepPhone">
           <h1 class="modal-title">Sign in to Game Theory</h1>
@@ -75,6 +79,6 @@
 
   <div id="modalRoot"></div>
   <div id="toastRoot" class="toast-root"></div>
-  <script src="./app.js"></script>
+  <script src="./app.js?v=20261229b"></script>
 </body>
 </html>

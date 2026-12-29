@@ -141,7 +141,18 @@ button { cursor: pointer; }
 }
 .auth-brand { display: flex; align-items: center; gap: 10px; color: var(--color-primary-light); font-weight: 700; font-size: 17px; }
 .auth-brand-icon { font-size: 20px; }
-.auth-brand-subtitle { font-size: 13px; color: var(--color-text-secondary); margin: 7px 0 24px; }
+.auth-brand-subtitle { font-size: 13px; color: var(--color-text-secondary); margin: 7px 0 14px; }
+.auth-disclaimer {
+  padding: 10px 12px;
+  border: 1px solid rgba(245,158,11,.45);
+  border-radius: var(--radius-sm);
+  background: rgba(245,158,11,.1);
+  color: #FBBF24;
+  font-size: 13px;
+  line-height: 1.45;
+  margin-bottom: 20px;
+}
+.auth-disclaimer strong { color: #FDE68A; }
 .modal-title { font-size: 28px; line-height: 1.2; margin-bottom: 8px; color: #fff; }
 .modal-subtitle { font-size: 15px; color: #ffffffa8; margin-bottom: 22px; }
 .form-group { margin-bottom: 18px; }

@@ -7,6 +7,12 @@ const RATINGS_STORAGE_KEY = 'gametheory.dashboard.ratings.v1';
 const HISTORY_STREAK_STORAGE_KEY = 'gametheory.dashboard.historyStreaks.v1';
 const HISTORY_DAYS = 5;
 const HISTORY_CACHE_VERSION = 1;
+const DASHBOARD_CACHE_STORAGE_KEY = 'gametheory.dashboard.cache.v2';
+const DASHBOARD_CACHE_VERSION = 2;
+const CACHE_TTL_MS = 30 * 60 * 1000;
+const FETCH_SPORT = 'Badminton';
+const REFRESH_INTERVAL_MS = 30 * 60 * 1000;
+let refreshTimerId = null;
 
 const ICONS = {
   calendar: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="3"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>`,
@@ -27,7 +33,9 @@ const state = {
   clusterName: '',
   facilityName: PREFERRED_FACILITY_NAME,
   allInsights: null,
-  filters: { date: 'all', sport: 'all', skill: 'all', query: '' },
+  dashboardCache: null,
+  loadedDates: new Set(),
+  filters: { date: null, sport: 'all', skill: 'all', query: '' },
   pendingPhone: '',
   failures: 0,
 };
@@ -50,6 +58,7 @@ const loadingView = document.getElementById('loadingView');
 const loadingText = document.getElementById('loadingText');
 const dashboardContent = document.getElementById('dashboardContent');
 const logoutBtn = document.getElementById('logoutBtn');
+const refreshBtn = document.getElementById('refreshBtn');
 const navbarUser = document.getElementById('navbarUser');
 const modalRoot = document.getElementById('modalRoot');
 const toastRoot = document.getElementById('toastRoot');
@@ -110,6 +119,107 @@ function saveCachedHistoryStreaks(rangeKey, streaks) {
     }
   }
   saveJson(HISTORY_STREAK_STORAGE_KEY, cache);
+}
+
+function emptyDashboardCache() {
+  return { version: DASHBOARD_CACHE_VERSION, daily: {}, details: {} };
+}
+
+function loadDashboardCache() {
+  const cache = loadJson(DASHBOARD_CACHE_STORAGE_KEY);
+  if (!cache
+    || cache.version !== DASHBOARD_CACHE_VERSION
+    || !cache.daily
+    || typeof cache.daily !== 'object'
+    || !cache.details
+    || typeof cache.details !== 'object') {
+    return emptyDashboardCache();
+  }
+  cache.daily = cache.daily || {};
+  cache.details = cache.details || {};
+  return cache;
+}
+
+function saveDashboardCache(cache) {
+  saveJson(DASHBOARD_CACHE_STORAGE_KEY, cache);
+}
+
+function clearDashboardCache() {
+  localStorage.removeItem(DASHBOARD_CACHE_STORAGE_KEY);
+  state.dashboardCache = emptyDashboardCache();
+}
+
+function isCacheFresh(fetchedAt) {
+  const timestamp = Date.parse(fetchedAt || '');
+  return Number.isFinite(timestamp) && Date.now() - timestamp <= CACHE_TTL_MS;
+}
+
+function compactListItem(item) {
+  return {
+    id: item.id,
+    type: item.type,
+    gameTypeFilterTag: item.gameTypeFilterTag,
+    name: item.name,
+    startTime: item.startTime,
+    eventDate: item.eventDate,
+    duration: item.duration,
+    status: item.status,
+    skillLevels: item.skillLevels,
+    allowedCapacity: item.allowedCapacity,
+    filledCapacity: item.filledCapacity,
+    facility: item.facility ? { _id: item.facility._id, name: item.facility.name } : undefined,
+    sport: item.sport ? { _id: item.sport._id, name: item.sport.name } : undefined,
+  };
+}
+
+function compactDetails(details) {
+  return {
+    facilityName: details.facilityName,
+    sportName: details.sportName,
+    allowedCapacity: details.allowedCapacity,
+    filledCapacity: details.filledCapacity,
+    skillLevels: details.skillLevels,
+    isBooked: details.isBooked,
+    isWaitlisted: details.isWaitlisted,
+    playerList: Array.isArray(details.playerList)
+      ? details.playerList.map((player) => ({
+          id: player.id,
+          userId: player.userId,
+          firstName: player.firstName,
+          name: player.name,
+          profilePictureUrl: player.profilePictureUrl,
+          guestsInvitedCount: player.guestsInvitedCount,
+        }))
+      : [],
+  };
+}
+
+function getCachedDayItems(cache, date) {
+  const entry = cache?.daily?.[date];
+  if (!entry || !Array.isArray(entry.games) || !isCacheFresh(entry.fetchedAt)) return null;
+  return entry.games;
+}
+
+function saveCachedDayItems(cache, date, items) {
+  cache.daily = cache.daily || {};
+  cache.daily[date] = { fetchedAt: new Date().toISOString(), games: items };
+}
+
+function getDetailsCacheKey(date, gameId) {
+  return `${date}:${gameId}`;
+}
+
+function getCachedDetails(cache, date, gameId) {
+  const key = getDetailsCacheKey(date, gameId);
+  const entry = cache?.details?.[key];
+  if (!entry || !entry.details || !isCacheFresh(entry.fetchedAt)) return null;
+  return entry.details;
+}
+
+function saveCachedDetails(cache, date, gameId, details) {
+  const key = getDetailsCacheKey(date, gameId);
+  cache.details = cache.details || {};
+  cache.details[key] = { fetchedAt: new Date().toISOString(), details };
 }
 
 function getOrCreateDeviceId() {
@@ -368,6 +478,7 @@ function showAuthOverlay(message = '') {
   dashboardView.classList.add('hidden');
   loadingView.classList.add('hidden');
   logoutBtn.classList.add('hidden');
+  refreshBtn.classList.add('hidden');
   navbarUser.textContent = '';
   document.body.style.overflow = 'hidden';
   setTimeout(() => phoneInput.focus(), 50);
@@ -381,6 +492,7 @@ function hideAuthOverlay() {
 function clearAuth() {
   state.auth = null;
   localStorage.removeItem(AUTH_STORAGE_KEY);
+  clearDashboardCache();
   state.games = [];
   state.historyRange = [];
   state.historyStreaks = {};
@@ -390,7 +502,8 @@ function clearAuth() {
 
 function showDashboardShell() {
   dashboardView.classList.remove('hidden');
-  logoutBtn.classList.remove('hidden');
+  logoutBtn?.classList.remove('hidden');
+  refreshBtn?.classList.remove('hidden');
   navbarUser.textContent = state.auth?.fullName || state.auth?.userId || '';
 }
 
@@ -454,7 +567,8 @@ async function handleVerifyOtp(event) {
     saveJson(AUTH_STORAGE_KEY, state.auth);
     hideAuthOverlay();
     showDashboardShell();
-    await loadDashboardData();
+    await loadDashboardData(true);
+    startRefreshTimer();
     showToast('Signed in. Loading live games…');
   } catch (error) {
     otpError.textContent = error.message || 'Could not verify the OTP.';
@@ -528,22 +642,40 @@ function buildGame(item, details, date) {
 }
 
 async function fetchGamesForDates(dates, clusterId, progressLabel) {
+  state.dashboardCache = state.dashboardCache || loadDashboardCache();
+  const cache = state.dashboardCache;
+
   const listPayloads = await mapWithConcurrency(dates, 4, async (date) => {
+    const cachedItems = getCachedDayItems(cache, date);
+    if (cachedItems) {
+      return { date, items: cachedItems, cached: true };
+    }
     const payload = await apiFetch(
       `/membership-booking/v1/booking/membership/list?clubId=${encodeURIComponent(clusterId)}&date=${encodeURIComponent(date)}`
     );
-    return { date, payload };
+    const rawItems = Array.isArray(payload?.data?.membershipBookingResponse)
+      ? payload.data.membershipBookingResponse
+      : [];
+    const items = rawItems
+      .filter((item) => (
+        item
+        && item.type === 'MEMBERSHIP_BOOKING'
+        && item.gameTypeFilterTag === 'GAMES'
+        && String(item.facility?.name || '') === PREFERRED_FACILITY_NAME
+        && String(item.sport?.name || '') === FETCH_SPORT
+      ))
+      .map(compactListItem);
+    saveCachedDayItems(cache, date, items);
+    return { date, items, cached: false };
   });
 
   const candidates = [];
   const seen = new Set();
-  for (const { date, payload } of listPayloads) {
-    const items = Array.isArray(payload?.data?.membershipBookingResponse)
-      ? payload.data.membershipBookingResponse
-      : [];
+  for (const { date, items } of listPayloads) {
     for (const item of items) {
       if (!item || item.type !== 'MEMBERSHIP_BOOKING' || item.gameTypeFilterTag !== 'GAMES') continue;
       if (String(item.facility?.name || '') !== PREFERRED_FACILITY_NAME) continue;
+      if (String(item.sport?.name || '') !== FETCH_SPORT) continue;
       const id = String(item.id || '');
       if (!id || seen.has(id)) continue;
       seen.add(id);
@@ -551,34 +683,45 @@ async function fetchGamesForDates(dates, clusterId, progressLabel) {
     }
   }
 
-  if (!candidates.length) return [];
+  if (!candidates.length) {
+    saveDashboardCache(cache);
+    return [];
+  }
 
   let completed = 0;
   const games = [];
   loadingText.textContent = `${progressLabel} 0/${candidates.length}`;
   await mapWithConcurrency(candidates, 6, async ({ item, date }) => {
-    const params = new URLSearchParams({
-      id: String(item.id),
-      type: 'MEMBERSHIP_BOOKING',
-      sportId: String(item.sport?._id || ''),
-      facilityId: String(item.facility?._id || ''),
-      eventDate: String(item.eventDate || date).slice(0, 10),
-      startTime: String(item.startTime || ''),
-      userId: String(state.auth.userId || ''),
-    });
-    try {
-      const detailsPayload = await apiFetch(`/membership-booking/tintin/v1/booking/membership?${params.toString()}`);
-      const details = normalizeDetailsResponse(detailsPayload);
+    const cachedDetails = getCachedDetails(cache, date, item.id);
+    let details = cachedDetails;
+    if (!details) {
+      const params = new URLSearchParams({
+        id: String(item.id),
+        type: 'MEMBERSHIP_BOOKING',
+        sportId: String(item.sport?._id || ''),
+        facilityId: String(item.facility?._id || ''),
+        eventDate: String(item.eventDate || date).slice(0, 10),
+        startTime: String(item.startTime || ''),
+        userId: String(state.auth.userId || ''),
+      });
+      try {
+        const detailsPayload = await apiFetch(`/membership-booking/tintin/v1/booking/membership?${params.toString()}`);
+        details = compactDetails(normalizeDetailsResponse(detailsPayload));
+        saveCachedDetails(cache, date, item.id, details);
+      } catch (error) {
+        if (error.status === 401) throw error;
+        state.failures += 1;
+      }
+    }
+    if (details) {
       const game = buildGame(item, details, date);
       if (game.id) games.push(game);
-    } catch (error) {
-      if (error.status === 401) throw error;
-      state.failures += 1;
-    } finally {
-      completed += 1;
-      loadingText.textContent = `${progressLabel} ${completed}/${candidates.length}`;
     }
+    completed += 1;
+    loadingText.textContent = `${progressLabel} ${completed}/${candidates.length}`;
   });
+
+  saveDashboardCache(cache);
 
   games.sort((a, b) => (
     a.date.localeCompare(b.date)
@@ -589,10 +732,41 @@ async function fetchGamesForDates(dates, clusterId, progressLabel) {
   return games;
 }
 
-async function loadDashboardData() {
+function startRefreshTimer() {
+  if (refreshTimerId) return;
+  refreshTimerId = setInterval(() => {
+    if (state.auth?.accessToken) loadDashboardData(true);
+  }, REFRESH_INTERVAL_MS);
+}
+
+function mergeGames(existingGames, newGames) {
+  const byId = new Map();
+  for (const game of existingGames) byId.set(game.id, game);
+  for (const game of newGames) byId.set(game.id, game);
+  return [...byId.values()].sort((a, b) => (
+    a.date.localeCompare(b.date)
+    || a.startTime.localeCompare(b.startTime)
+    || a.sport.localeCompare(b.sport)
+    || a.skillKey.localeCompare(b.skillKey)
+  ));
+}
+
+function getRequestedLoadDates(forceRefresh) {
+  if (forceRefresh || !state.filters.date || state.filters.date === 'all') {
+    return [...state.dateRange];
+  }
+  return [state.filters.date];
+}
+
+async function loadDashboardData(forceRefresh = false) {
   if (!state.auth?.accessToken) {
     showAuthOverlay();
     return;
+  }
+  if (forceRefresh) {
+    clearDashboardCache();
+    state.games = [];
+    state.loadedDates.clear();
   }
   hideAuthOverlay();
   showDashboardShell();
@@ -603,9 +777,18 @@ async function loadDashboardData() {
 
   try {
     state.dateRange = getIstDateRange(7);
+    if (!state.filters.date) state.filters.date = state.dateRange[0];
     state.historyRange = getDateRangeBefore(state.dateRange[0], HISTORY_DAYS);
     const rangeKey = historyRangeKey(state.historyRange);
     const cachedHistoryStreaks = readCachedHistoryStreaks(rangeKey);
+    const requestedDates = getRequestedLoadDates(forceRefresh);
+    const missingDates = requestedDates.filter((date) => !state.loadedDates.has(date));
+
+    if (!forceRefresh && !missingDates.length) {
+      updateDashboard();
+      loadingView.classList.add('hidden');
+      return;
+    }
 
     const clusterPayload = await apiFetch('/membership/v1/tintin/membership/all-access-clusters');
     const clusters = Array.isArray(clusterPayload?.data) ? clusterPayload.data : [];
@@ -616,7 +799,7 @@ async function loadDashboardData() {
     state.clusterName = cluster.name;
 
     loadingText.textContent = 'Fetching activity lists for Double Road…';
-    const games = await fetchGamesForDates(state.dateRange, cluster.id, 'Loading game rosters…');
+    const fetchedGames = await fetchGamesForDates(missingDates, cluster.id, 'Loading game rosters…');
 
     let historyStreaks = cachedHistoryStreaks;
     if (!historyStreaks) {
@@ -639,9 +822,12 @@ async function loadDashboardData() {
       }
     }
 
-    state.games = games;
+    state.games = forceRefresh
+      ? fetchedGames
+      : mergeGames(state.games, fetchedGames);
+    for (const date of missingDates) state.loadedDates.add(date);
     state.historyStreaks = historyStreaks || {};
-    state.allInsights = computeInsights(games);
+    state.allInsights = computeInsights(state.games);
     hideLoadingAndRender();
     if (state.failures > 0) {
       showToast(`${state.failures} request(s) could not be loaded.`, true);
@@ -838,8 +1024,14 @@ function renderDashboardShell() {
     <div id="filteredContent"></div>
   `;
 
+  document.getElementById('filterDate').value = state.filters.date || 'all';
   document.getElementById('filterDate').addEventListener('change', (event) => {
     state.filters.date = event.target.value;
+    const selectedDate = state.filters.date;
+    if (!selectedDate || selectedDate === 'all' || !state.loadedDates.has(selectedDate)) {
+      loadDashboardData();
+      return;
+    }
     updateDashboard();
   });
   document.getElementById('filterSport').addEventListener('change', (event) => {
@@ -855,8 +1047,8 @@ function renderDashboardShell() {
     updateDashboard();
   });
   document.getElementById('resetFilters').addEventListener('click', () => {
-    state.filters = { date: 'all', sport: state.defaultSport || 'all', skill: 'all', query: '' };
-    document.getElementById('filterDate').value = 'all';
+    state.filters = { date: state.dateRange[0] || null, sport: state.defaultSport || 'all', skill: 'all', query: '' };
+    document.getElementById('filterDate').value = state.filters.date;
     document.getElementById('filterSport').value = state.filters.sport;
     document.getElementById('filterSkill').value = 'all';
     document.getElementById('filterSearch').value = '';
@@ -867,9 +1059,11 @@ function renderDashboardShell() {
 }
 
 function getStatsGames() {
-  const sport = state.filters.sport;
-  if (!sport || sport === 'all') return state.games;
-  return state.games.filter((game) => game.sport === sport);
+  const { date, sport } = state.filters;
+  return state.games.filter((game) => (
+    (!date || date === 'all' || game.date === date)
+    && (!sport || sport === 'all' || game.sport === sport)
+  ));
 }
 
 function updateDashboard() {
@@ -1171,6 +1365,17 @@ function bindEvents() {
     clearAuth();
     showAuthOverlay();
   });
+  if (refreshBtn) refreshBtn.addEventListener('click', async () => {
+    if (!state.auth?.accessToken) return;
+    setButtonLoading(refreshBtn, true, 'Refreshing…');
+    try {
+      await loadDashboardData(true);
+      startRefreshTimer();
+      showToast('Refreshed live data.');
+    } finally {
+      setButtonLoading(refreshBtn, false, 'Refresh');
+    }
+  });
 
   dashboardContent.addEventListener('click', (event) => {
     const retry = event.target.closest('[data-retry]');
@@ -1202,9 +1407,11 @@ function bindEvents() {
 async function init() {
   bindEvents();
   if (state.auth?.accessToken) {
+    state.filters.date = getIstDateRange(1)[0];
     hideAuthOverlay();
     showDashboardShell();
     await loadDashboardData();
+    startRefreshTimer();
   } else {
     showAuthOverlay();
   }
