@@ -35,7 +35,7 @@ const state = {
   allInsights: null,
   dashboardCache: null,
   loadedDates: new Set(),
-  filters: { date: null, sport: 'all', skill: 'all', query: '' },
+  filters: { date: null, availability: 'all', skill: 'all', query: '' },
   pendingPhone: '',
   failures: 0,
 };
@@ -942,11 +942,15 @@ function computeInsights(games) {
 }
 
 function getFilteredGames() {
-  const { date, sport, skill, query } = state.filters;
+  const { date, availability, skill, query } = state.filters;
   const search = query.trim().toLowerCase();
   return state.games.filter((game) => {
-    if (date !== 'all' && game.date !== date) return false;
-    if (sport !== 'all' && game.sport !== sport) return false;
+    if (date && date !== 'all' && game.date !== date) return false;
+    if (availability === 'open') {
+      const allowed = Number(game.allowedCapacity) || 0;
+      const filled = Number(game.filledCapacity) || 0;
+      if (allowed - filled <= 0) return false;
+    }
     if (skill !== 'all' && game.skillKey !== skill) return false;
     if (search && !game.players.some((player) => player.name.toLowerCase().includes(search))) return false;
     return true;
@@ -956,13 +960,6 @@ function getFilteredGames() {
 function renderDashboardShell() {
   const dateOptions = state.dateRange.map((date) => (
     `<option value="${escapeHtml(date)}">${escapeHtml(formatDateLabel(date))}</option>`
-  )).join('');
-  const sports = [...new Set(state.games.map((game) => game.sport))].sort();
-  const defaultSport = sports.includes('Badminton') ? 'Badminton' : 'all';
-  state.defaultSport = defaultSport;
-  state.filters.sport = defaultSport;
-  const sportOptions = sports.map((sport) => (
-    `<option value="${escapeHtml(sport)}"${sport === state.filters.sport ? ' selected' : ''}>${escapeHtml(sport)}</option>`
   )).join('');
   const skills = [...new Set(state.games.map((game) => game.skillKey))].sort();
   const skillOptions = skills.map((skill) => (
@@ -1000,10 +997,10 @@ function renderDashboardShell() {
           </select>
         </div>
         <div class="filter-field">
-          <label for="filterSport">Sport</label>
-          <select id="filterSport" class="filter-input">
-            <option value="all">All sports</option>
-            ${sportOptions}
+          <label for="filterAvailability">Availability</label>
+          <select id="filterAvailability" class="filter-input">
+            <option value="all">All games</option>
+            <option value="open"${state.filters.availability === 'open' ? ' selected' : ''}>Open slots only</option>
           </select>
         </div>
         <div class="filter-field">
@@ -1034,8 +1031,8 @@ function renderDashboardShell() {
     }
     updateDashboard();
   });
-  document.getElementById('filterSport').addEventListener('change', (event) => {
-    state.filters.sport = event.target.value;
+  document.getElementById('filterAvailability').addEventListener('change', (event) => {
+    state.filters.availability = event.target.value;
     updateDashboard();
   });
   document.getElementById('filterSkill').addEventListener('change', (event) => {
@@ -1047,9 +1044,9 @@ function renderDashboardShell() {
     updateDashboard();
   });
   document.getElementById('resetFilters').addEventListener('click', () => {
-    state.filters = { date: state.dateRange[0] || null, sport: state.defaultSport || 'all', skill: 'all', query: '' };
+    state.filters = { date: state.dateRange[0] || null, availability: 'all', skill: 'all', query: '' };
     document.getElementById('filterDate').value = state.filters.date;
-    document.getElementById('filterSport').value = state.filters.sport;
+    document.getElementById('filterAvailability').value = state.filters.availability;
     document.getElementById('filterSkill').value = 'all';
     document.getElementById('filterSearch').value = '';
     updateDashboard();
@@ -1059,11 +1056,16 @@ function renderDashboardShell() {
 }
 
 function getStatsGames() {
-  const { date, sport } = state.filters;
-  return state.games.filter((game) => (
-    (!date || date === 'all' || game.date === date)
-    && (!sport || sport === 'all' || game.sport === sport)
-  ));
+  const { date, availability } = state.filters;
+  return state.games.filter((game) => {
+    if (date && date !== 'all' && game.date !== date) return false;
+    if (availability === 'open') {
+      const allowed = Number(game.allowedCapacity) || 0;
+      const filled = Number(game.filledCapacity) || 0;
+      if (allowed - filled <= 0) return false;
+    }
+    return true;
+  });
 }
 
 function updateDashboard() {
