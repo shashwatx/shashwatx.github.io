@@ -8,6 +8,14 @@ const HISTORY_STREAK_STORAGE_KEY = 'gametheory.dashboard.historyStreaks.v1';
 const HISTORY_DAYS = 5;
 const HISTORY_CACHE_VERSION = 1;
 
+const ICONS = {
+  calendar: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="3"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>`,
+  users: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>`,
+  pin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s7-5.1 7-11a7 7 0 1 0-14 0c0 5.9 7 11 7 11z"></path><circle cx="12" cy="10" r="2.5"></circle></svg>`,
+  skill: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 9h8M8 13h5"></path></svg>`,
+  shuttle: `<svg viewBox="0 0 240 240" aria-hidden="true"><g transform="rotate(-26 120 120)"><path d="M120 170 L68 44 Q120 16 172 44 Z" fill="#cbd5e1" fill-opacity=".14" stroke="#cbd5e1" stroke-opacity=".25" stroke-width="2"></path><path d="M120 170 L86 35 M120 170 L101 28 M120 170 L120 26 M120 170 L139 28 M120 170 L154 35" stroke="#e2e8f0" stroke-opacity=".25" stroke-width="1.5"></path><path d="M81 70 Q120 50 159 70" fill="none" stroke="#e2e8f0" stroke-opacity=".18" stroke-width="1.5"></path><path d="M91 95 Q120 78 149 95" fill="none" stroke="#e2e8f0" stroke-opacity=".16" stroke-width="1.5"></path><path d="M101 122 Q120 110 139 122" fill="none" stroke="#e2e8f0" stroke-opacity=".14" stroke-width="1.5"></path><ellipse cx="120" cy="170" rx="20" ry="18" fill="#94a3b8" fill-opacity=".5" stroke="#cbd5e1" stroke-opacity=".28" stroke-width="2"></ellipse></g></svg>`,
+};
+
 const state = {
   auth: loadJson(AUTH_STORAGE_KEY) || null,
   deviceId: getOrCreateDeviceId(),
@@ -181,6 +189,15 @@ function formatDateLabel(dateString, compact = false) {
     ? { month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' }
     : { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' };
   return new Intl.DateTimeFormat('en-IN', options).format(date);
+}
+
+function formatWeekday(dateString) {
+  const date = new Date(`${String(dateString).slice(0, 10)}T12:00:00+05:30`);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-IN', {
+    weekday: 'long',
+    timeZone: 'Asia/Kolkata',
+  }).format(date).toUpperCase();
 }
 
 function formatTime(timeString) {
@@ -943,53 +960,61 @@ function avatarHtml(player, extraClass = '') {
 function capacityBadge(game) {
   const allowed = Number(game.allowedCapacity) || 0;
   const filled = Number(game.filledCapacity) || 0;
-  if (!allowed) return '<span class="capacity-badge capacity-unknown">Unknown</span>';
-  if (filled >= allowed) return '<span class="capacity-badge capacity-full">Full</span>';
-  if (filled / allowed >= 0.8) return '<span class="capacity-badge capacity-nearly-full">Nearly Full</span>';
-  return '<span class="capacity-badge capacity-open">Open</span>';
+  const icon = ICONS.users;
+  if (!allowed) return `<span class="capacity-badge capacity-unknown">${icon}<span>UNKNOWN</span></span>`;
+  if (filled >= allowed) return `<span class="capacity-badge capacity-full">${icon}<span>FULL</span></span>`;
+  if (filled / allowed >= 0.8) return `<span class="capacity-badge capacity-nearly-full">${icon}<span>NEARLY FULL</span></span>`;
+  return `<span class="capacity-badge capacity-open">${icon}<span>OPEN</span></span>`;
 }
 
 function renderGameCard(game) {
   const today = getIstDateRange(1)[0] === game.date;
-  const avatars = game.players.slice(0, 5).map((player) => avatarHtml(player)).join('');
-  const more = game.players.length > 5 ? `<span class="avatar avatar-more">+${game.players.length - 5}</span>` : '';
-  const names = game.players.length
-    ? game.players.map(displayName).join(', ')
-    : 'No players listed';
+  const weekday = formatWeekday(game.date);
+  const datePrefix = today ? 'TODAY' : formatDateLabel(game.date, true).toUpperCase();
+  const playerStacks = game.players.map((player) => `
+    <div class="game-player-stack">
+      ${avatarHtml(player)}
+      <span class="game-player-name" title="${escapeHtml(displayName(player))}">${escapeHtml(displayName(player))}</span>
+    </div>
+  `).join('');
+  const filled = Number(game.filledCapacity) || 0;
+  const allowed = Number(game.allowedCapacity) || 0;
+  const vacancy = Math.max(0, allowed - filled);
+  const fillPercent = allowed > 0 ? Math.min(100, Math.round((filled / allowed) * 100)) : 0;
+  const fillClass = allowed > 0 && filled >= allowed
+    ? 'fill-full'
+    : (allowed > 0 && filled / allowed >= 0.8 ? 'fill-nearly' : 'fill-open');
+  const vacancyMarkup = vacancy > 0
+    ? `<div class="game-card-divider-v"></div><div class="game-vacancy">${vacancy} vacanc${vacancy === 1 ? 'y' : 'ies'} remaining</div>`
+    : '';
+
   return `
     <button class="game-card" type="button" data-game-id="${escapeHtml(game.id)}">
+      <div class="game-card-art" aria-hidden="true">${ICONS.shuttle}</div>
       <div class="game-card-top">
-        <div>
-          <div class="game-date-line">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="4" width="18" height="18" rx="2"></rect>
-              <line x1="16" y1="2" x2="16" y2="6"></line>
-              <line x1="8" y1="2" x2="8" y2="6"></line>
-              <line x1="3" y1="10" x2="21" y2="10"></line>
-            </svg>
-            <span>${escapeHtml(today ? 'Today' : formatDateLabel(game.date))}</span>
+        <div class="game-date-line">
+          <span class="game-date-icon">${ICONS.calendar}</span>
+          <span>${escapeHtml(datePrefix)} · ${escapeHtml(weekday)}</span>
+        </div>
+        <div class="game-top-right">
+          ${capacityBadge(game)}
+          <div class="game-players-stat">
+            <div class="game-bottom-label"><span class="mini-icon">${ICONS.users}</span> Players</div>
+            <div class="game-players-value">${filled} / ${allowed}</div>
+            <div class="game-fill-bar" aria-label="${fillPercent}% full">
+              <div class="game-fill-bar-inner ${fillClass}" style="width:${fillPercent}%"></div>
+            </div>
           </div>
-          <div class="game-title">${escapeHtml(game.sport)} — Game</div>
-          <div class="game-time">${escapeHtml(formatTime(game.startTime))} IST</div>
         </div>
-        ${capacityBadge(game)}
       </div>
+      <div class="game-time-large">${escapeHtml(formatTime(game.startTime))}</div>
+      <div class="game-title">${escapeHtml(game.sport)} · Game</div>
       <div class="game-meta">
-        <span class="meta-chip skill">${escapeHtml(game.skillKey)}</span>
-        <span class="meta-chip">${escapeHtml(game.facility)}</span>
+        <span class="skill-pill"><span class="skill-icon">${ICONS.skill}</span>${escapeHtml(game.skillKey)}</span>
+        <span class="facility-line"><span class="facility-icon">${ICONS.pin}</span>${escapeHtml(game.facility)}</span>
       </div>
-      <div class="game-stats-row">
-        <div class="game-stat">
-          <span class="game-stat-label">Players</span>
-          <span class="game-stat-value">${game.filledCapacity}/${game.allowedCapacity}</span>
-        </div>
-        <div class="game-stat">
-          <span class="game-stat-label">Vacancy</span>
-          <span class="game-stat-value">${Math.max(0, (Number(game.allowedCapacity) || 0) - (Number(game.filledCapacity) || 0))}</span>
-        </div>
-      </div>
-      <div class="avatar-list">${avatars}${more}</div>
-      <div class="participant-names">${escapeHtml(names)}</div>
+      <div class="game-card-divider"></div>
+      <div class="game-card-players">${playerStacks}</div>
     </button>
   `;
 }
