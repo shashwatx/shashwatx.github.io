@@ -1255,28 +1255,7 @@ function renderSectionsHtml(games, insights) {
     </section>
   `;
 
-  const leaderboardsSection = `
-    <section class="section-card">
-      <div class="section-header">
-        <div>
-          <h2>Leaderboards</h2>
-          <p>Frequent players and prototype ratings</p>
-        </div>
-      </div>
-      <div class="leaderboard-columns">
-        <div class="leaderboard-card">
-          <h3>Most Frequent Players</h3>
-          ${renderLeaderRows(insights.frequent, 'games')}
-        </div>
-        <div class="leaderboard-card">
-          <h3>Top Rated <span class="leader-sub">random prototype ratings</span></h3>
-          ${renderLeaderRows(insights.rated, 'rating')}
-        </div>
-      </div>
-    </section>
-  `;
-
-  return `${gamesSection}${leaderboardsSection}`;
+  return `${gamesSection}`;
 }
 
 function closeModal() {
