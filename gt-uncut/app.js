@@ -7,8 +7,8 @@ const RATINGS_STORAGE_KEY = 'gametheory.dashboard.ratings.v1';
 const HISTORY_STREAK_STORAGE_KEY = 'gametheory.dashboard.historyStreaks.v1';
 const HISTORY_DAYS = 5;
 const HISTORY_CACHE_VERSION = 1;
-const DASHBOARD_CACHE_STORAGE_KEY = 'gametheory.dashboard.cache.v2';
-const DASHBOARD_CACHE_VERSION = 2;
+const DASHBOARD_CACHE_STORAGE_KEY = 'gametheory.dashboard.cache.v3';
+const DASHBOARD_CACHE_VERSION = 3;
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const FETCH_SPORT = 'Badminton';
 const REFRESH_INTERVAL_MS = 30 * 60 * 1000;
@@ -20,6 +20,10 @@ const ICONS = {
   pin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s7-5.1 7-11a7 7 0 1 0-14 0c0 5.9 7 11 7 11z"></path><circle cx="12" cy="10" r="2.5"></circle></svg>`,
   skill: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 9h8M8 13h5"></path></svg>`,
   shuttle: `<svg viewBox="0 0 240 240" aria-hidden="true"><g transform="rotate(-26 120 120)"><path d="M120 170 L68 44 Q120 16 172 44 Z" fill="#cbd5e1" fill-opacity=".14" stroke="#cbd5e1" stroke-opacity=".25" stroke-width="2"></path><path d="M120 170 L86 35 M120 170 L101 28 M120 170 L120 26 M120 170 L139 28 M120 170 L154 35" stroke="#e2e8f0" stroke-opacity=".25" stroke-width="1.5"></path><path d="M81 70 Q120 50 159 70" fill="none" stroke="#e2e8f0" stroke-opacity=".18" stroke-width="1.5"></path><path d="M91 95 Q120 78 149 95" fill="none" stroke="#e2e8f0" stroke-opacity=".16" stroke-width="1.5"></path><path d="M101 122 Q120 110 139 122" fill="none" stroke="#e2e8f0" stroke-opacity=".14" stroke-width="1.5"></path><ellipse cx="120" cy="170" rx="20" ry="18" fill="#94a3b8" fill-opacity=".5" stroke="#cbd5e1" stroke-opacity=".28" stroke-width="2"></ellipse></g></svg>`,
+  clock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>`,
+  chart: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10"></path><path d="M10 20V4"></path><path d="M16 20v-7"></path><path d="M22 20V13"></path></svg>`,
+  door: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3h5v18h-5"></path><path d="M14 3H5v18h9"></path><circle cx="11.5" cy="12" r="1" fill="currentColor" stroke="none"></circle></svg>`,
+  arrowRight: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="9 5 16 12 9 19"></polyline></svg>`,
 };
 
 const state = {
@@ -31,6 +35,7 @@ const state = {
   historyRange: [],
   historyStreaks: {},
   clusterName: '',
+  clusterId: '',
   facilityName: PREFERRED_FACILITY_NAME,
   allInsights: null,
   dashboardCache: null,
@@ -181,6 +186,8 @@ function compactDetails(details) {
     skillLevels: details.skillLevels,
     isBooked: details.isBooked,
     isWaitlisted: details.isWaitlisted,
+    allowBooking: details.allowBooking,
+    canJoinWaitlist: details.canJoinWaitlist,
     playerList: Array.isArray(details.playerList)
       ? details.playerList.map((player) => ({
           id: player.id,
@@ -623,6 +630,7 @@ function buildGame(item, details, date) {
   return {
     id: String(item?.id || details.membershipBookingId || ''),
     date,
+    eventDate: String(item?.eventDate || details.eventDate || date),
     startTime: String(item?.startTime || details.startTime || ''),
     duration: item?.duration ?? details.duration ?? null,
     sport: String(sportName),
@@ -638,6 +646,9 @@ function buildGame(item, details, date) {
     status: String(item?.status || ''),
     isBooked: details.isBooked === true,
     isWaitlisted: details.isWaitlisted === true,
+    allowBooking: details.allowBooking === true,
+    canJoinWaitlist: details.canJoinWaitlist === true,
+    includesMe: Boolean(state.auth?.userId && players.some((player) => player.userId === state.auth.userId)),
   };
 }
 
@@ -797,6 +808,7 @@ async function loadDashboardData(forceRefresh = false) {
       throw new Error(`Could not find the ${PREFERRED_CLUSTER_NAME} cluster.`);
     }
     state.clusterName = cluster.name;
+    state.clusterId = cluster.id;
 
     loadingText.textContent = 'Fetching activity lists for Double Road…';
     const fetchedGames = await fetchGamesForDates(missingDates, cluster.id, 'Loading game rosters…');
@@ -1272,40 +1284,196 @@ function closeModal() {
   document.body.style.overflow = '';
 }
 
+function getJoinState(game) {
+  if (!state.auth?.accessToken) {
+    return { enabled: false, label: 'Sign in to join', reason: 'Sign in to join this game.' };
+  }
+  if (game.isBooked || game.includesMe) {
+    return { enabled: false, label: 'Already booked', reason: 'You are already booked in this game.' };
+  }
+  if (game.isWaitlisted) {
+    return { enabled: false, label: 'Already waitlisted', reason: 'You are already on the waitlist for this game.' };
+  }
+  if (game.allowBooking) {
+    return { enabled: true, label: 'Join game', reason: '' };
+  }
+  if (game.canJoinWaitlist) {
+    return { enabled: true, label: 'Join waitlist', reason: 'Direct booking is unavailable. Joining will add you to the waitlist.' };
+  }
+  const allowed = Number(game.allowedCapacity) || 0;
+  const filled = Number(game.filledCapacity) || 0;
+  if (allowed && filled >= allowed) {
+    return { enabled: false, label: 'Game full', reason: 'This game is full and waitlisting is not available.' };
+  }
+  return { enabled: false, label: 'Booking unavailable', reason: 'Booking is not currently allowed for this game.' };
+}
+
+async function createBookingForGame(game) {
+  return apiFetch('/membership-booking/tintin/v1/booking/membership/create', {
+    method: 'POST',
+    body: {
+      userId: state.auth.userId,
+      bookingClient: 'TINTIN',
+      bookingId: game.id,
+      type: 'MEMBERSHIP_BOOKING',
+      sportId: game.sportId,
+      facilityId: game.facilityId,
+      eventDate: game.eventDate || game.date,
+    },
+  });
+}
+
+function invalidateDashboardDate(cache, date) {
+  if (!cache) return;
+  if (cache.daily && typeof cache.daily === 'object') {
+    delete cache.daily[date];
+  }
+  if (cache.details && typeof cache.details === 'object') {
+    const prefix = `${date}:`;
+    for (const key of Object.keys(cache.details)) {
+      if (key.startsWith(prefix)) delete cache.details[key];
+    }
+  }
+}
+
+async function refreshGamesForDate(date) {
+  if (!state.clusterId) {
+    await loadDashboardData(true);
+    return;
+  }
+  const cache = state.dashboardCache || loadDashboardCache();
+  invalidateDashboardDate(cache, date);
+  state.dashboardCache = cache;
+  const refreshedGames = await fetchGamesForDates([date], state.clusterId, 'Refreshing game…');
+  state.games = mergeGames(
+    state.games.filter((game) => game.date !== date),
+    refreshedGames
+  );
+  state.allInsights = computeInsights(state.games);
+  updateDashboard();
+}
+
+async function handleJoinGameClick(button) {
+  const gameId = button.dataset.joinGameId;
+  const game = state.games.find((item) => item.id === gameId);
+  if (!game || !state.auth?.accessToken) return;
+
+  const joinState = getJoinState(game);
+  if (!joinState.enabled) {
+    showToast(joinState.reason, true);
+    return;
+  }
+
+  setButtonLoading(button, true, 'Joining…');
+  try {
+    const response = await createBookingForGame(game);
+    const data = response?.data && typeof response.data === 'object' ? response.data : {};
+    const waitlisted = data.isWaitlisted === true || String(data.participantStatus || '') === 'WAITLISTED';
+    showToast(waitlisted ? 'Added to the waitlist.' : 'Booking created.');
+    closeModal();
+    try {
+      await refreshGamesForDate(game.date);
+    } catch (refreshError) {
+      if (refreshError.status === 401) {
+        clearAuth();
+        showAuthOverlay('Your session expired. Please sign in again.');
+        return;
+      }
+      showToast('Booking created, but the view could not be refreshed.', true);
+    }
+  } catch (error) {
+    if (error.status === 401) {
+      clearAuth();
+      showAuthOverlay('Your session expired. Please sign in again.');
+      return;
+    }
+    showToast(error.message || 'Could not join this game.', true);
+    setButtonLoading(button, false, getJoinState(game).label);
+  }
+}
+
 function openGameModal(gameId) {
   const game = state.games.find((item) => item.id === gameId);
   if (!game) return;
+  const joinState = getJoinState(game);
+  const filled = Number(game.filledCapacity) || 0;
+  const allowed = Number(game.allowedCapacity) || 0;
+  const vacancies = Math.max(0, allowed - filled);
+  const occupancyRatio = allowed > 0 ? filled / allowed : 0;
+  const statusClass = occupancyRatio >= 1 ? 'full' : (occupancyRatio >= 0.8 ? 'nearly-full' : 'open');
   const playerRows = game.players.length
-    ? game.players.map((player) => {
-        const rec = state.allInsights?.players.get(player.userId);
-        const streakText = rec ? streakLabel(rec.streak) : '';
-        return `
-          <div class="detail-player-row">
-            ${avatarHtml(player)}
-            <span class="detail-player-name">${escapeHtml(displayName(player))}</span>
-            <span class="detail-player-meta">${escapeHtml(streakText)}</span>
-          </div>
-        `;
-      }).join('')
+    ? game.players.map((player) => `
+        <div class="detail-player-row">
+          ${avatarHtml(player)}
+          <span class="detail-player-name">${escapeHtml(displayName(player))}</span>
+        </div>
+      `).join('')
     : '<div class="empty-state">No players listed.</div>';
 
   modalRoot.innerHTML = `
     <div class="game-detail-modal" data-modal-backdrop>
       <div class="game-detail-card">
+        <button class="btn-close" type="button" data-close-modal aria-label="Close">×</button>
+
         <div class="detail-header">
-          <div>
-            <h2 class="detail-title">${escapeHtml(game.sport)} — Game</h2>
-            <p class="detail-subtitle">${escapeHtml(formatDateLabel(game.date))} · ${escapeHtml(formatTime(game.startTime))} IST · ${escapeHtml(game.facility)}</p>
+          <div class="detail-brand">${ICONS.shuttle}</div>
+          <div class="detail-heading">
+            <h2 class="detail-title">
+              ${escapeHtml(game.sport)} — Game
+              <span class="detail-status-dot ${statusClass}" aria-hidden="true"></span>
+            </h2>
+            <div class="detail-meta">
+              <span class="detail-meta-item">${ICONS.calendar}<span>${escapeHtml(formatDateLabel(game.date))}</span></span>
+              <span class="detail-meta-sep"></span>
+              <span class="detail-meta-item">${ICONS.clock}<span>${escapeHtml(formatTime(game.startTime))} IST</span></span>
+              <span class="detail-meta-sep"></span>
+              <span class="detail-meta-item">${ICONS.pin}<span>${escapeHtml(game.facility)}</span></span>
+            </div>
           </div>
-          <button class="btn-close" type="button" data-close-modal aria-label="Close">×</button>
         </div>
-        <div class="detail-grid">
-          <div class="detail-stat"><div class="label">Skill level</div><div class="value" style="font-size:15px">${escapeHtml(game.skillKey)}</div></div>
-          <div class="detail-stat"><div class="label">Players</div><div class="value">${game.filledCapacity}/${game.allowedCapacity}</div></div>
-          <div class="detail-stat"><div class="label">Vacancy</div><div class="value">${Math.max(0, (Number(game.allowedCapacity) || 0) - (Number(game.filledCapacity) || 0))}</div></div>
+
+        <div class="detail-stats">
+          <div class="detail-stat-tile">
+            <span class="detail-stat-icon">${ICONS.chart}</span>
+            <span class="detail-stat-copy">
+              <span class="label">Skill Level</span>
+              <span class="value">${escapeHtml(game.skillKey)}</span>
+            </span>
+          </div>
+          <div class="detail-stat-tile">
+            <span class="detail-stat-icon">${ICONS.users}</span>
+            <span class="detail-stat-copy">
+              <span class="label">Players</span>
+              <span class="value">${filled} / ${allowed}</span>
+            </span>
+          </div>
+          <div class="detail-stat-tile">
+            <span class="detail-stat-icon">${ICONS.door}</span>
+            <span class="detail-stat-copy">
+              <span class="label">Vacancies</span>
+              <span class="value">${vacancies}</span>
+            </span>
+          </div>
         </div>
-        <h3>Roster</h3>
+
+        <div class="roster-heading">
+          <h3>Roster</h3>
+        </div>
         <div class="detail-player-list roster-grid">${playerRows}</div>
+
+        ${joinState.enabled && joinState.reason
+          ? `<div class="game-join-status">${escapeHtml(joinState.reason)}</div>`
+          : ''}
+        <button
+          class="game-join-button${joinState.enabled ? '' : ' is-disabled'}"
+          type="button"
+          ${joinState.enabled ? `data-join-game-id="${escapeHtml(game.id)}"` : 'disabled'}
+          title="${escapeHtml(joinState.reason)}"
+        >
+          ${ICONS.users}
+          <span>${escapeHtml(joinState.label)}</span>
+          ${ICONS.arrowRight}
+        </button>
       </div>
     </div>
   `;
@@ -1397,6 +1565,11 @@ function bindEvents() {
   });
 
   modalRoot.addEventListener('click', (event) => {
+    const joinButton = event.target.closest('[data-join-game-id]');
+    if (joinButton) {
+      handleJoinGameClick(joinButton);
+      return;
+    }
     if (event.target === modalRoot || event.target.closest('[data-close-modal]') || event.target.matches('[data-modal-backdrop]')) {
       closeModal();
     }
